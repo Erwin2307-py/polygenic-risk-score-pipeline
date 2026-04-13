@@ -5,9 +5,24 @@ Provides a user-friendly interface for uploading genetic data files,
 selecting ancestry, and computing polygenic risk scores for multiple diseases.
 """
 
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
+
+# Load .env file if present (for MICHIGAN_API_TOKEN etc.)
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    # python-dotenv not installed, load manually
+    env_file = Path(__file__).parent / ".env"
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, val = line.split("=", 1)
+                os.environ.setdefault(key.strip(), val.strip())
 
 import gradio as gr
 import pandas as pd
@@ -21,6 +36,19 @@ from src.report_generator import (
     generate_pdf_report,
     generate_summary_text,
     DISEASE_DISPLAY_NAMES,
+)
+from src.imputation import (
+    prepare_vcf_for_imputation,
+    submit_imputation_job,
+    wait_for_job,
+    download_imputed_results,
+    parse_imputed_vcf,
+    merge_with_genotyped,
+    estimate_imputation_benefit,
+)
+from src.local_imputation import (
+    run_local_imputation,
+    check_local_imputation_available,
 )
 
 
@@ -62,9 +90,15 @@ def process_dna_file(
         # Step 1: Detect format and parse file
         progress(0.1, desc="Detecting file format...")
         file_format = detect_format(filepath)
-        detected_build = detect_build(filepath)
 
-        progress(0.2, desc=f"Parsing {file_format} file...")
+        # Binary Illumina formats can't be build-detected directly
+        if file_format in ("gtc", "idat"):
+            detected_build = "GRCh37"
+            progress(0.15, desc=f"Converting {file_format.upper()} to VCF...")
+        else:
+            detected_build = detect_build(filepath)
+
+        progress(0.2, desc=f"Parsing {file_format.upper()} file...")
         genotypes_df = parse_raw_dna(filepath)
 
         if genotypes_df.empty:
@@ -76,12 +110,82 @@ def process_dna_file(
         progress(0.3, desc="Standardizing genome coordinates...")
         genotypes_df = ensure_build(genotypes_df, target_build="GRCh37")
 
-        # Step 3: Handle imputation for full mode
-        if processing_mode == "full":
-            progress(0.4, desc="Note: Imputation requires external server...")
-            # In a real implementation, this would call the imputation module
-            # For now, we proceed with genotyped variants only
-            pass
+        # Step 3: Handle imputation
+        if processing_mode == "local_imputation":
+            try:
+                progress(0.35, desc="Starting local BEAGLE imputation...")
+
+                def imp_progress(frac, msg):
+                    progress(0.35 + frac * 0.15, desc=msg)
+
+                imp_result = run_local_imputation(
+                    genotypes_df,
+                    build=detected_build,
+                    gp_threshold=0.8,
+                    java_mem="4g",
+                    progress_callback=imp_progress,
+                )
+                genotypes_df = imp_result["genotypes_df"]
+                variant_count = len(genotypes_df)
+                stats = imp_result["stats"]
+                progress(0.5, desc=f"Imputation done: +{stats.get('imputed_variants', 0):,} variants ({variant_count:,} total)")
+            except Exception as imp_err:
+                progress(0.5, desc=f"Local imputation error: {str(imp_err)[:100]}. Using genotyped variants.")
+
+        elif processing_mode == "michigan_imputation":
+            api_token = os.environ.get("MICHIGAN_API_TOKEN")
+            if not api_token:
+                progress(0.4, desc="Michigan imputation skipped: MICHIGAN_API_TOKEN not set")
+            else:
+                try:
+                    progress(0.35, desc="Preparing VCF for Michigan Imputation Server...")
+                    imputation_dir = Path(tempfile.mkdtemp(prefix="imputation_"))
+                    vcf_files = prepare_vcf_for_imputation(
+                        genotypes_df, imputation_dir, sample_id="SAMPLE"
+                    )
+
+                    if vcf_files:
+                        ancestry_map = {
+                            "EUR": "eur", "AFR": "afr", "EAS": "asn",
+                            "SAS": "sas", "AMR": "amr",
+                        }
+                        imp_pop = ancestry_map.get(ancestry, "mixed")
+
+                        progress(0.38, desc="Submitting job to Michigan Server...")
+                        job_id = submit_imputation_job(
+                            vcf_files,
+                            reference_panel="1000g-phase-3-v5",
+                            build=detected_build,
+                            population=imp_pop,
+                            api_token=api_token,
+                        )
+
+                        progress(0.4, desc=f"Imputation running (job {job_id}). This may take 30-120 min...")
+                        imp_status = wait_for_job(
+                            job_id, api_token=api_token,
+                            poll_interval=30, max_wait=7200,
+                        )
+
+                        if imp_status.get("state") == "success":
+                            progress(0.45, desc="Downloading imputed results...")
+                            result_dir = Path(tempfile.mkdtemp(prefix="imputed_"))
+                            result_files = download_imputed_results(
+                                job_id, result_dir, api_token=api_token
+                            )
+
+                            progress(0.48, desc="Parsing imputed variants...")
+                            for result_file in result_files:
+                                imputed_df = parse_imputed_vcf(result_file)
+                                genotypes_df = merge_with_genotyped(
+                                    imputed_df, genotypes_df, r2_threshold=0.3
+                                )
+
+                            variant_count = len(genotypes_df)
+                            progress(0.5, desc=f"Imputation complete: {variant_count:,} variants")
+                        else:
+                            progress(0.5, desc=f"Michigan imputation failed ({imp_status.get('state')}), using genotyped variants")
+                except Exception as imp_err:
+                    progress(0.5, desc=f"Michigan imputation error: {str(imp_err)[:80]}. Using genotyped variants.")
 
         # Step 4: Load scoring files and compute PRS for each disease
         progress(0.5, desc="Loading PGS Catalog scores...")
@@ -121,10 +225,14 @@ def process_dna_file(
         summary_text = generate_summary_text(prs_results)
         html_report = generate_html_report(prs_results, user_info)
 
-        # Generate PDF in temp directory
+        # Generate PDF in temp directory (if WeasyPrint is available)
         progress(0.95, desc="Creating PDF report...")
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-            pdf_path = generate_pdf_report(prs_results, user_info, Path(tmp.name))
+        pdf_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                pdf_path = generate_pdf_report(prs_results, user_info, Path(tmp.name))
+        except (RuntimeError, Exception):
+            pass  # PDF generation optional - WeasyPrint may not be available
 
         progress(1.0, desc="Complete!")
 
@@ -180,8 +288,15 @@ def compute_single_disease(
     # Calculate raw PRS
     prs_result = calculate_prs(genotypes_df, scores_df)
 
-    # Normalize based on ancestry
-    normalized = normalize_prs(prs_result["raw_prs"], population=ancestry)
+    # Normalize based on ancestry, accounting for partial variant coverage
+    normalized = normalize_prs(
+        prs_result["raw_prs"],
+        population=ancestry,
+        matched_variants=prs_result["matched_variants"],
+        total_variants=prs_result["total_variants"],
+        mean_weight=prs_result.get("mean_weight", 0.0),
+        std_weight=prs_result.get("std_weight", 0.0),
+    )
 
     return {
         "raw_prs": prs_result["raw_prs"],
@@ -395,13 +510,6 @@ def create_interface() -> gr.Blocks:
 
     with gr.Blocks(
         title="Polygenic Risk Score Calculator",
-        theme=gr.themes.Soft(
-            primary_hue="blue",
-            secondary_hue="slate",
-            neutral_hue="slate",
-            font=("Inter", "ui-sans-serif", "system-ui", "sans-serif"),
-        ),
-        css=custom_css
     ) as demo:
 
         # Header Section
@@ -433,7 +541,7 @@ def create_interface() -> gr.Blocks:
 
                     file_input = gr.File(
                         label="DNA File",
-                        file_types=[".txt", ".csv", ".tsv", ".vcf", ".vcf.gz", ".zip"],
+                        file_types=[".txt", ".csv", ".tsv", ".vcf", ".vcf.gz", ".zip", ".gtc", ".idat"],
                         type="filepath",
                         elem_classes="upload-section"
                     )
@@ -460,14 +568,23 @@ def create_interface() -> gr.Blocks:
                     </div>
                     """)
 
+                    # Check local imputation status for UI label
+                    local_status = check_local_imputation_available()
+                    local_label = "Local Imputation (BEAGLE)"
+                    if local_status["available"]:
+                        local_label += f" — {local_status['grch37_refs']}+{local_status['grch38_refs']} ref panels"
+                    else:
+                        local_label += " — not configured"
+
                     processing_mode = gr.Radio(
                         choices=[
-                            ("Fast Mode", "fast"),
-                            ("Full Mode (Imputation)", "full"),
+                            ("Fast (no imputation)", "fast"),
+                            (local_label, "local_imputation"),
+                            ("Michigan Imputation Server (API)", "michigan_imputation"),
                         ],
                         value="fast",
                         label="Processing Mode",
-                        info="Fast: ~30 seconds | Full: Better accuracy, requires API",
+                        info="Fast: ~30s | Local: BEAGLE ~5-15 min | Michigan: best accuracy, 30-120 min",
                     )
 
                     gr.HTML("<div style='height: 1rem;'></div>")
@@ -502,7 +619,6 @@ def create_interface() -> gr.Blocks:
                         label="Results Summary",
                         lines=18,
                         max_lines=25,
-                        show_copy_button=True,
                         placeholder="Upload a DNA file and click 'Calculate Risk Scores' to begin analysis...",
                     )
 
@@ -575,10 +691,9 @@ def main():
     """Launch the Gradio application."""
     demo = create_interface()
     demo.launch(
-        server_name="0.0.0.0",
+        server_name="127.0.0.1",
         server_port=7860,
         share=False,
-        show_error=True,
     )
 
 

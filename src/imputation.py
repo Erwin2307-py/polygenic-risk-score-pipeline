@@ -193,7 +193,7 @@ def submit_imputation_job(
 
     finally:
         # Close file handles
-        for _, (_, fh, _) in files:
+        for _field_name, (_filename, fh, _mimetype) in files:
             fh.close()
 
 
@@ -501,12 +501,25 @@ def estimate_imputation_benefit(genotypes_df: pd.DataFrame, scores_df: pd.DataFr
     Returns:
         dict with coverage statistics and recommendations
     """
-    # Current overlap
-    geno_rsids = set(genotypes_df["rsid"].str.lower())
-    score_rsids = set(scores_df["rsid"].str.lower())
+    # Current overlap - use chr:pos matching (same as PRS calculator)
+    # since many PGS scoring files lack rsIDs
+    geno_positions = set(
+        genotypes_df["chrom"].astype(str) + ":" + genotypes_df["pos"].astype(str)
+    )
 
-    current_overlap = len(geno_rsids & score_rsids)
-    total_score_variants = len(score_rsids)
+    if "hm_chr" in scores_df.columns and "hm_pos" in scores_df.columns:
+        score_positions = set(
+            scores_df["hm_chr"].astype(str) + ":" + scores_df["hm_pos"].astype(str)
+        )
+    elif "chr_name" in scores_df.columns and "chr_position" in scores_df.columns:
+        score_positions = set(
+            scores_df["chr_name"].astype(str) + ":" + scores_df["chr_position"].astype(str)
+        )
+    else:
+        score_positions = set()
+
+    current_overlap = len(geno_positions & score_positions)
+    total_score_variants = len(score_positions) if score_positions else len(scores_df)
     current_coverage = current_overlap / total_score_variants * 100 if total_score_variants > 0 else 0
 
     # Estimate post-imputation coverage
@@ -515,7 +528,7 @@ def estimate_imputation_benefit(genotypes_df: pd.DataFrame, scores_df: pd.DataFr
     estimated_post_imputation = min(95, current_coverage * 3)  # Rough estimate
 
     return {
-        "current_genotyped_variants": len(geno_rsids),
+        "current_genotyped_variants": len(geno_positions),
         "scoring_file_variants": total_score_variants,
         "current_matched_variants": current_overlap,
         "current_coverage_percent": current_coverage,

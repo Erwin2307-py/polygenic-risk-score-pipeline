@@ -966,7 +966,11 @@ function AnimationDemoSection() {
 function CalculatorSection({ questionnaireData, questionnaireCompleted, onClearQuestionnaire }) {
   const router = useRouter()
   const [file, setFile] = useState(null)
+  const [localPath, setLocalPath] = useState('')
+  const [useLocalPath, setUseLocalPath] = useState(false)
   const [ancestry, setAncestry] = useState(questionnaireData?.ancestry || 'EUR')
+  const [build, setBuild] = useState('auto')
+  const [imputationMode, setImputationMode] = useState('fast')
   const [loading, setLoading] = useState(false)
   const [results, setResults] = useState(null)
   const [error, setError] = useState(null)
@@ -979,60 +983,51 @@ function CalculatorSection({ questionnaireData, questionnaireCompleted, onClearQ
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!file) return
+    if (!file && !localPath.trim()) return
 
     setLoading(true)
     setError(null)
     setResults(null)
 
     try {
-      // Compress file client-side to avoid Vercel payload limits
-      const fileBytes = new Uint8Array(await file.arrayBuffer())
-      const cs = new CompressionStream('gzip')
-      const writer = cs.writable.getWriter()
-      writer.write(fileBytes)
-      writer.close()
-      const compressedChunks = []
-      const reader = cs.readable.getReader()
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        compressedChunks.push(value)
-      }
-      const compressedBlob = new Blob(compressedChunks, { type: 'application/gzip' })
-
       const formData = new FormData()
-      formData.append('file', compressedBlob, file.name + '.gz')
-      formData.append('original_filename', file.name)
       formData.append('ancestry', ancestry)
-      formData.append('compressed', 'true')
+      formData.append('build', build)
+      formData.append('imputation_mode', imputationMode)
 
-      const response = await fetch('/api/compute', {
+      if (useLocalPath && localPath.trim()) {
+        formData.append('local_path', localPath.trim())
+        formData.append('original_filename', localPath.split(/[\\/]/).pop())
+      } else if (file) {
+        formData.append('file', file)
+        formData.append('original_filename', file.name)
+      }
+
+      // Send directly to local Flask API (no size limits, no proxy)
+      const apiUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+        ? 'http://127.0.0.1:7861/compute_prs'
+        : '/api/compute'
+
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 1800000) // 30 min
+
+      const response = await fetch(apiUrl, {
         method: 'POST',
         body: formData,
+        signal: controller.signal,
       })
+      clearTimeout(timeout)
 
-      if (!response.ok) {
-        let message = `Server error (${response.status})`
-        try {
-          const errData = await response.json()
-          message = errData.message || message
-        } catch {
-          const text = await response.text()
-          if (response.status === 413 || text.includes('Request Entity Too Large') || text.includes('body exceeded')) {
-            message = 'File is too large. Please ensure your file is under 50 MB.'
-          }
-        }
-        throw new Error(message)
+      let data
+      try {
+        data = await response.json()
+      } catch {
+        throw new Error('Server returned invalid response. It may still be processing — check the API server console.')
       }
-
-      const data = await response.json()
 
       if (data.status === 'success') {
         setResults(data)
-        // Store results in localStorage for the results page
         localStorage.setItem(RESULTS_STORAGE_KEY, JSON.stringify(data))
-        // Also store questionnaire data if available
         if (questionnaireData) {
           localStorage.setItem(QUESTIONNAIRE_STORAGE_KEY, JSON.stringify(questionnaireData))
         }
@@ -1040,7 +1035,11 @@ function CalculatorSection({ questionnaireData, questionnaireCompleted, onClearQ
         setError(data.message || 'Computation failed')
       }
     } catch (err) {
-      setError(err.message)
+      if (err.name === 'AbortError') {
+        setError('Request timed out after 30 minutes. Try with a smaller file or check the API server.')
+      } else {
+        setError(err.message)
+      }
     } finally {
       setLoading(false)
     }
@@ -1154,61 +1153,132 @@ function CalculatorSection({ questionnaireData, questionnaireCompleted, onClearQ
         {/* Form */}
         <Card padding="lg" shadow="lg" style={{ marginBottom: 'var(--spacing-8, 2rem)' }}>
           <form onSubmit={handleSubmit}>
+            {/* Input mode toggle */}
+            <div style={{ display: 'flex', gap: 0, marginBottom: 'var(--spacing-6, 1.5rem)', borderRadius: 'var(--radius-xl, 0.75rem)', overflow: 'hidden', border: '2px solid var(--color-border, #e2e8f0)' }}>
+              <button type="button" onClick={() => setUseLocalPath(false)}
+                style={{ flex: 1, padding: '12px 16px', border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: '0.9rem',
+                  background: !useLocalPath ? 'var(--color-primary, #0ea5e9)' : 'white', color: !useLocalPath ? 'white' : 'var(--color-text-secondary, #64748b)',
+                  transition: 'all 150ms ease' }}>
+                <UploadIcon /> Upload File
+              </button>
+              <button type="button" onClick={() => setUseLocalPath(true)}
+                style={{ flex: 1, padding: '12px 16px', border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: '0.9rem',
+                  background: useLocalPath ? 'var(--color-primary, #0ea5e9)' : 'white', color: useLocalPath ? 'white' : 'var(--color-text-secondary, #64748b)',
+                  transition: 'all 150ms ease' }}>
+                <DatabaseIcon /> Local File Path
+              </button>
+            </div>
+
             <div style={{ marginBottom: 'var(--spacing-6, 1.5rem)' }}>
-              <label style={{
-                display: 'block',
-                marginBottom: 'var(--spacing-2, 0.5rem)',
-                fontWeight: 'var(--font-weight-semibold, 600)',
-                color: 'var(--color-text-primary, #1e293b)',
-              }}>
-                Upload DNA File
-              </label>
-              <div style={{
-                border: file ? '2px solid var(--color-success, #22c55e)' : '2px dashed var(--color-border, #e2e8f0)',
-                borderRadius: 'var(--radius-xl, 0.75rem)',
-                padding: 'var(--spacing-8, 2rem)',
-                textAlign: 'center',
-                background: file ? 'var(--color-success-light, #dcfce7)' : 'var(--color-border-light, #f1f5f9)',
-                cursor: 'pointer',
-                transition: 'all var(--transition-base, 200ms ease)',
-                position: 'relative',
-              }}>
-                <input
-                  type="file"
-                  accept=".txt,.csv,.tsv,.vcf"
-                  onChange={(e) => setFile(e.target.files[0])}
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    opacity: 0,
-                    cursor: 'pointer',
-                  }}
-                />
-                {file ? (
-                  <div>
-                    <div style={{ color: 'var(--color-success, #22c55e)', marginBottom: 'var(--spacing-2, 0.5rem)' }}>
-                      <CheckCircleIcon />
-                    </div>
-                    <p style={{ fontWeight: 'var(--font-weight-semibold, 600)', color: 'var(--color-success-dark, #16a34a)' }}>
-                      {file.name}
-                    </p>
-                    <p style={{ fontSize: 'var(--font-size-sm, 0.875rem)', color: 'var(--color-text-secondary, #64748b)' }}>
-                      Click to change file
-                    </p>
+              {useLocalPath ? (
+                <div>
+                  <label style={{
+                    display: 'block',
+                    marginBottom: 'var(--spacing-2, 0.5rem)',
+                    fontWeight: 'var(--font-weight-semibold, 600)',
+                    color: 'var(--color-text-primary, #1e293b)',
+                  }}>
+                    File Path on This Computer
+                  </label>
+                  <input
+                    type="text"
+                    value={localPath}
+                    onChange={(e) => setLocalPath(e.target.value)}
+                    placeholder="C:\Users\...\my_imputed.vcf.gz"
+                    style={{
+                      width: '100%',
+                      padding: 'var(--spacing-4, 1rem)',
+                      borderRadius: 'var(--radius-xl, 0.75rem)',
+                      border: localPath.trim() ? '2px solid var(--color-success, #22c55e)' : '2px solid var(--color-border, #e2e8f0)',
+                      fontSize: 'var(--font-size-base, 1rem)',
+                      background: localPath.trim() ? '#dcfce7' : 'white',
+                      boxSizing: 'border-box',
+                      transition: 'all 150ms ease',
+                    }}
+                  />
+                  <p style={{ fontSize: 'var(--font-size-sm, 0.875rem)', color: 'var(--color-text-muted, #94a3b8)', marginTop: '6px' }}>
+                    Reads directly from disk — no upload needed. Best for large pre-imputed VCFs (any size).
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label style={{
+                    display: 'block',
+                    marginBottom: 'var(--spacing-2, 0.5rem)',
+                    fontWeight: 'var(--font-weight-semibold, 600)',
+                    color: 'var(--color-text-primary, #1e293b)',
+                  }}>
+                    Upload DNA File
+                  </label>
+                  <div
+                    onDragOver={(e) => { e.preventDefault(); e.currentTarget.style.borderColor = '#3b82f6'; e.currentTarget.style.background = '#eff6ff'; }}
+                    onDragLeave={(e) => { e.preventDefault(); e.currentTarget.style.borderColor = file ? '#22c55e' : '#e2e8f0'; e.currentTarget.style.background = file ? '#dcfce7' : '#f1f5f9'; }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.currentTarget.style.borderColor = '#e2e8f0';
+                      e.currentTarget.style.background = '#f1f5f9';
+                      const droppedFile = e.dataTransfer.files[0];
+                      if (droppedFile) { setFile(droppedFile); setError(null); }
+                    }}
+                    style={{
+                      border: file ? '2px solid var(--color-success, #22c55e)' : '2px dashed var(--color-border, #e2e8f0)',
+                      borderRadius: 'var(--radius-xl, 0.75rem)',
+                      padding: 'var(--spacing-8, 2rem)',
+                      textAlign: 'center',
+                      background: file ? 'var(--color-success-light, #dcfce7)' : 'var(--color-border-light, #f1f5f9)',
+                      cursor: 'pointer',
+                      transition: 'all var(--transition-base, 200ms ease)',
+                      position: 'relative',
+                    }}
+                  >
+                    <input type="file" accept=".txt,.csv,.tsv,.vcf,.vcf.gz,.gz,.zip,.gtc,.idat"
+                      onChange={(e) => { const f = e.target.files[0]; if (f) { setFile(f); setError(null); } }}
+                      style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer', zIndex: 10 }}
+                    />
+                    {file ? (
+                      <div>
+                        <div style={{ color: 'var(--color-success, #22c55e)', marginBottom: '0.5rem' }}><CheckCircleIcon /></div>
+                        <p style={{ fontWeight: 600, color: '#16a34a' }}>{file.name}</p>
+                        <p style={{ fontSize: '0.875rem', color: '#64748b' }}>{(file.size / 1024 / 1024).toFixed(1)} MB — Click or drop to change</p>
+                      </div>
+                    ) : (
+                      <div>
+                        <div style={{ color: '#94a3b8', marginBottom: '0.5rem' }}><UploadIcon /></div>
+                        <p style={{ color: '#64748b' }}>Drag & drop or click to upload</p>
+                        <p style={{ fontSize: '0.875rem', color: '#94a3b8', marginTop: '0.5rem' }}>23andMe, AncestryDNA, VCF, Illumina GTC/IDAT (max 500 MB)</p>
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <div>
-                    <div style={{ color: 'var(--color-text-muted, #94a3b8)', marginBottom: 'var(--spacing-2, 0.5rem)' }}>
-                      <UploadIcon />
-                    </div>
-                    <p style={{ color: 'var(--color-text-secondary, #64748b)' }}>
-                      Drag & drop or click to upload
-                    </p>
-                    <p style={{ fontSize: 'var(--font-size-sm, 0.875rem)', color: 'var(--color-text-muted, #94a3b8)', marginTop: 'var(--spacing-2, 0.5rem)' }}>
-                      Supports 23andMe, AncestryDNA, and VCF formats
-                    </p>
-                  </div>
-                )}
+                </div>
+              )}
+            </div>
+
+            {/* Ancestry + Build row */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--spacing-4, 1rem)', marginBottom: 'var(--spacing-6, 1.5rem)' }}>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 600, color: '#1e293b' }}>
+                  Ancestry
+                  {questionnaireCompleted && questionnaireData?.ancestry && (
+                    <span style={{ marginLeft: 8, fontSize: '0.85rem', fontWeight: 400, color: '#0d9488' }}>(from questionnaire)</span>
+                  )}
+                </label>
+                <select value={ancestry} onChange={(e) => setAncestry(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '0.75rem', border: '2px solid #e2e8f0', fontSize: '1rem', background: 'white', cursor: 'pointer' }}>
+                  {ANCESTRY_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 600, color: '#1e293b' }}>
+                  Genome Build
+                </label>
+                <select value={build} onChange={(e) => setBuild(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '0.75rem', border: '2px solid #e2e8f0', fontSize: '1rem', background: 'white', cursor: 'pointer' }}>
+                  <option value="auto">Auto-detect</option>
+                  <option value="GRCh37">GRCh37 (hg19)</option>
+                  <option value="GRCh38">GRCh38 (hg38)</option>
+                </select>
               </div>
             </div>
 
@@ -1219,36 +1289,45 @@ function CalculatorSection({ questionnaireData, questionnaireCompleted, onClearQ
                 fontWeight: 'var(--font-weight-semibold, 600)',
                 color: 'var(--color-text-primary, #1e293b)',
               }}>
-                Select Ancestry
-                {questionnaireCompleted && questionnaireData?.ancestry && (
-                  <span style={{
-                    marginLeft: '8px',
-                    fontSize: 'var(--font-size-sm, 0.875rem)',
-                    fontWeight: 'var(--font-weight-normal, 400)',
-                    color: 'var(--color-secondary, #0d9488)',
-                  }}>
-                    (from questionnaire)
-                  </span>
-                )}
+                Imputation Mode
               </label>
-              <select
-                value={ancestry}
-                onChange={(e) => setAncestry(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: 'var(--spacing-4, 1rem)',
-                  borderRadius: 'var(--radius-xl, 0.75rem)',
-                  border: '2px solid var(--color-border, #e2e8f0)',
-                  fontSize: 'var(--font-size-base, 1rem)',
-                  background: 'white',
-                  cursor: 'pointer',
-                  transition: 'border-color var(--transition-fast, 150ms ease)',
-                }}
-              >
-                {ANCESTRY_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {[
+                  { value: 'fast', label: 'Fast (no imputation)', desc: '~30 seconds, genotyped variants only' },
+                  { value: 'local_imputation', label: 'Local (BEAGLE)', desc: '~5-15 min, uses local reference panels' },
+                  { value: 'michigan_imputation', label: 'Michigan Server (API)', desc: '30-120 min, highest accuracy, needs API token' },
+                ].map(opt => (
+                  <label
+                    key={opt.value}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '10px',
+                      padding: '12px 14px',
+                      borderRadius: '10px',
+                      border: imputationMode === opt.value
+                        ? '2px solid var(--color-primary, #2563eb)'
+                        : '2px solid var(--color-border, #e2e8f0)',
+                      background: imputationMode === opt.value ? '#eff6ff' : 'white',
+                      cursor: 'pointer',
+                      transition: 'all 150ms ease',
+                    }}
+                  >
+                    <input
+                      type="radio"
+                      name="imputation"
+                      value={opt.value}
+                      checked={imputationMode === opt.value}
+                      onChange={(e) => setImputationMode(e.target.value)}
+                      style={{ marginTop: '3px' }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 600, color: '#1e293b', fontSize: '0.95rem' }}>{opt.label}</div>
+                      <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>{opt.desc}</div>
+                    </div>
+                  </label>
                 ))}
-              </select>
+              </div>
             </div>
 
             <Button
@@ -1257,7 +1336,7 @@ function CalculatorSection({ questionnaireData, questionnaireCompleted, onClearQ
               size="lg"
               fullWidth
               loading={loading}
-              disabled={!file || loading}
+              disabled={loading || (!file && !(useLocalPath && localPath.trim()))}
               leftIcon={!loading && <DNAIcon size={24} />}
             >
               {loading ? 'Analyzing...' : 'Calculate Risk Scores'}

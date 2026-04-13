@@ -126,19 +126,23 @@ def compute_dosage(
     genotype_alleles = {a1, a2}
     scoring_alleles = {eff, oth}
 
-    # Direct match
-    if genotype_alleles == scoring_alleles or genotype_alleles <= scoring_alleles:
-        count = (1 if a1 == eff else 0) + (1 if a2 == eff else 0)
-        return float(count)
+    # Direct match: both user alleles must be from the {effect, other} set
+    # For homozygous (e.g. {C}), the single allele must be one of {eff, oth}
+    if genotype_alleles <= scoring_alleles and len(scoring_alleles) == 2:
+        # Only match if both alleles are valid scoring alleles
+        if a1 in scoring_alleles and a2 in scoring_alleles:
+            count = (1 if a1 == eff else 0) + (1 if a2 == eff else 0)
+            return float(count)
 
     # Check for strand flip
     eff_comp = get_complement(eff)
     oth_comp = get_complement(oth)
     scoring_alleles_comp = {eff_comp, oth_comp}
 
-    if genotype_alleles == scoring_alleles_comp or genotype_alleles <= scoring_alleles_comp:
-        count = (1 if a1 == eff_comp else 0) + (1 if a2 == eff_comp else 0)
-        return float(count)
+    if genotype_alleles <= scoring_alleles_comp and len(scoring_alleles_comp) == 2:
+        if a1 in scoring_alleles_comp and a2 in scoring_alleles_comp:
+            count = (1 if a1 == eff_comp else 0) + (1 if a2 == eff_comp else 0)
+            return float(count)
 
     # Alleles don't match - variant may be multiallelic or have errors
     return None
@@ -178,22 +182,47 @@ def calculate_prs(genotypes_df: pd.DataFrame, scores_df: pd.DataFrame) -> dict:
     matched["weighted_dosage"] = matched["dosage"] * matched["effect_weight"]
     raw_prs = matched["weighted_dosage"].sum()
 
+    # Compute per-variant statistics for proper normalization
+    # The expected PRS per variant under null (random genotype) has mean = effect_weight
+    # and variance proportional to effect_weight^2. We estimate the matched subset's
+    # distribution so normalize_prs can scale correctly regardless of match rate.
+    weights = matched["effect_weight"]
+    mean_weight = weights.mean()
+    std_weight = weights.std() if len(weights) > 1 else abs(mean_weight) if mean_weight != 0 else 1.0
+
     return {
         "matched_variants": matched_variants,
         "total_variants": total_variants,
         "match_rate": matched_variants / total_variants * 100,
         "raw_prs": raw_prs,
-        "matched_df": matched
+        "matched_df": matched,
+        "mean_weight": mean_weight,
+        "std_weight": std_weight,
     }
 
 
-def normalize_prs(raw_prs: float, population: str = "EUR") -> dict:
+def normalize_prs(
+    raw_prs: float,
+    population: str = "EUR",
+    matched_variants: int = 0,
+    total_variants: int = 0,
+    mean_weight: float = 0.0,
+    std_weight: float = 0.0,
+) -> dict:
     """
     Convert raw PRS to z-score and percentile using population-specific parameters.
+
+    When match rate statistics are provided (from calculate_prs), normalization
+    accounts for partial variant coverage. Without them, falls back to generic
+    population parameters.
 
     Args:
         raw_prs: Raw PRS sum from calculate_prs
         population: Ancestry code (EUR, AFR, EAS, AMR, SAS)
+        matched_variants: Number of variants matched (0 = use generic normalization)
+        total_variants: Total variants in scoring file
+        mean_weight: Mean effect weight of matched variants
+        std_weight: Std dev of effect weights of matched variants
 
     Returns:
         dict with:
@@ -203,8 +232,26 @@ def normalize_prs(raw_prs: float, population: str = "EUR") -> dict:
     """
     params = get_population_params(population)
 
-    # Z-score normalization
-    zscore = (raw_prs - params["mean"]) / params["sd"]
+    if matched_variants > 0 and std_weight > 0:
+        # Data-driven normalization based on the matched variants.
+        # Under a null model, each variant contributes dosage ~ mean 1.0
+        # (heterozygous average), so expected PRS = n * mean_weight.
+        # The SD of the PRS scales as sqrt(n) * std_weight.
+        n = matched_variants
+        expected_prs = n * mean_weight
+        expected_sd = np.sqrt(n) * std_weight
+
+        # Apply population shift: non-EUR populations have offset mean/sd
+        expected_prs += params["mean"] * (n / max(total_variants, 1))
+        expected_sd *= params["sd"]
+
+        if expected_sd > 0:
+            zscore = (raw_prs - expected_prs) / expected_sd
+        else:
+            zscore = 0.0
+    else:
+        # Fallback: generic population-level normalization
+        zscore = (raw_prs - params["mean"]) / params["sd"]
 
     # Convert to percentile using standard normal CDF
     percentile = stats.norm.cdf(zscore) * 100
@@ -257,7 +304,14 @@ def compute_single_disease(
 
     # Normalize
     if prs_result["matched_variants"] > 0:
-        norm_result = normalize_prs(prs_result["raw_prs"], population)
+        norm_result = normalize_prs(
+            prs_result["raw_prs"],
+            population,
+            matched_variants=prs_result["matched_variants"],
+            total_variants=prs_result["total_variants"],
+            mean_weight=prs_result.get("mean_weight", 0.0),
+            std_weight=prs_result.get("std_weight", 0.0),
+        )
     else:
         norm_result = {
             "zscore": None,

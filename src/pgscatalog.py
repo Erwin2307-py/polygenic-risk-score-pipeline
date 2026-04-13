@@ -353,6 +353,14 @@ DISEASE_CATALOG = {
         "name": "Hyperthyroidism",
         "category": "endocrine",
     },
+    # =====================
+    # GYNECOLOGICAL (1)
+    # =====================
+    "endometriosis": {
+        "pgs_id": "PGS001866",
+        "name": "Endometriosis",
+        "category": "gynecological",
+    },
 }
 
 

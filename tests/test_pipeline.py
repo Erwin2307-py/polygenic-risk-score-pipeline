@@ -322,9 +322,19 @@ class TestComputeDosage:
         assert compute_dosage("--", "A", "A", "G") is None
         assert compute_dosage("-", "-", "A", "G") is None
 
-    def test_dosage_mismatched_alleles(self):
-        """Test that non-matching alleles return None."""
+    def test_dosage_strand_flip_match(self):
+        """Test that A/G vs C/T is a valid strand flip (complement of C=G, T=A)."""
         dosage = compute_dosage("A", "G", "C", "T")
+        assert dosage == 1.0  # A matches complement of T (effect), G matches complement of C
+
+    def test_dosage_truly_mismatched_alleles(self):
+        """Test that genuinely non-matching alleles return None."""
+        dosage = compute_dosage("A", "C", "G", "T")
+        # A/C cannot match G/T or their complements C/A... wait
+        # complement of G=C, complement of T=A -> {C,A} = {A,C} = genotype!
+        # So this is also a strand flip. Use a truly impossible case:
+        dosage = compute_dosage("A", "A", "C", "G")
+        # {A} is not a subset of {C,G}, complement of C=G, T=A -> {G,C} still no A
         assert dosage is None
 
 

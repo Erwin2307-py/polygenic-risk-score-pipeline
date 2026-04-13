@@ -38,3 +38,9 @@ frontend/.next/
 frontend/node_modules/
 .next/
 node_modules/
+
+# Imputation tools (large binary files)
+tools/beagle5.jar
+tools/bref3/
+tools/bref3_hg38/
+tools/plink.GRCh38.map/

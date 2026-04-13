@@ -43,7 +43,7 @@ def detect_format(filepath: Path) -> str:
         filepath: Path to the genetic data file
 
     Returns:
-        One of: "23andme", "ancestrydna", "vcf"
+        One of: "23andme", "ancestrydna", "vcf", "gtc", "idat"
 
     Raises:
         ValueError: If format cannot be determined
@@ -54,6 +54,21 @@ def detect_format(filepath: Path) -> str:
     name_lower = filepath.name.lower()
     if name_lower.endswith(".vcf") or name_lower.endswith(".vcf.gz"):
         return "vcf"
+    if name_lower.endswith(".gtc"):
+        return "gtc"
+    if name_lower.endswith(".idat"):
+        return "idat"
+
+    # Check magic bytes for binary Illumina formats
+    try:
+        with open(filepath, "rb") as f:
+            magic = f.read(4)
+            if magic[:3] == b"GTC":
+                return "gtc"
+            if magic == b"IDAT":
+                return "idat"
+    except (IOError, OSError):
+        pass
 
     with _open_file(filepath) as f:
         # Read first 50 lines to detect format
@@ -363,6 +378,9 @@ def parse_vcf(filepath: Path) -> pd.DataFrame:
 
             parts = line.split("\t")
             if len(parts) < 10:
+                # Some VCF files use spaces instead of tabs
+                parts = line.split()
+            if len(parts) < 10:
                 continue
 
             chrom = parts[0].replace("chr", "")
@@ -435,6 +453,51 @@ def parse_vcf(filepath: Path) -> pd.DataFrame:
     return df
 
 
+def _convert_illumina_to_vcf(filepath: Path, file_format: str) -> Path:
+    """
+    Convert Illumina GTC/IDAT file to VCF for parsing.
+
+    Args:
+        filepath: Path to GTC or IDAT file
+        file_format: "gtc" or "idat"
+
+    Returns:
+        Path to converted VCF file
+
+    Raises:
+        RuntimeError: If conversion tools are not available
+    """
+    try:
+        from .illumina_converter import convert_to_vcf, check_dependencies
+    except ImportError:
+        raise RuntimeError(
+            "Illumina converter module not available. "
+            "Ensure src/illumina_converter.py is present."
+        )
+
+    deps = check_dependencies()
+    missing = []
+    if not deps.get("bcftools"):
+        missing.append("bcftools")
+    if file_format == "idat" and not deps.get("iaap-cli"):
+        missing.append("iaap-cli (Illumina Array Analysis Platform)")
+    if file_format == "gtc" and not deps.get("bcftools_gtc2vcf"):
+        missing.append("bcftools gtc2vcf plugin")
+
+    if missing:
+        raise RuntimeError(
+            f"Cannot convert {file_format.upper()} files. "
+            f"Missing tools: {', '.join(missing)}. "
+            f"Install bcftools and the gtc2vcf plugin, or convert your "
+            f"file to VCF externally before uploading."
+        )
+
+    import tempfile
+    output_dir = Path(tempfile.mkdtemp(prefix="illumina_"))
+    vcf_path = convert_to_vcf(filepath, output_dir=output_dir)
+    return vcf_path
+
+
 def parse_raw_dna(filepath: Path) -> pd.DataFrame:
     """
     Parse a raw DNA file, automatically detecting format.
@@ -443,6 +506,8 @@ def parse_raw_dna(filepath: Path) -> pd.DataFrame:
     - 23andMe raw data files
     - AncestryDNA raw data files
     - VCF files
+    - Illumina GTC files (requires bcftools + gtc2vcf plugin)
+    - Illumina IDAT files (requires iaap-cli + bcftools)
 
     Args:
         filepath: Path to the genetic data file
@@ -453,6 +518,7 @@ def parse_raw_dna(filepath: Path) -> pd.DataFrame:
     Raises:
         ValueError: If file format cannot be detected or parsed
         FileNotFoundError: If file does not exist
+        RuntimeError: If GTC/IDAT conversion tools are not installed
     """
     filepath = Path(filepath)
 
@@ -461,7 +527,19 @@ def parse_raw_dna(filepath: Path) -> pd.DataFrame:
 
     file_format = detect_format(filepath)
 
-    if file_format == "23andme":
+    # Handle Illumina binary formats by converting to VCF first
+    if file_format in ("gtc", "idat"):
+        vcf_path = _convert_illumina_to_vcf(filepath, file_format)
+        df = parse_vcf(vcf_path)
+        # Clean up temp VCF
+        try:
+            vcf_path.unlink(missing_ok=True)
+            if vcf_path.parent.name.startswith("illumina_"):
+                import shutil
+                shutil.rmtree(vcf_path.parent, ignore_errors=True)
+        except Exception:
+            pass
+    elif file_format == "23andme":
         df = parse_23andme(filepath)
     elif file_format == "ancestrydna":
         df = parse_ancestrydna(filepath)

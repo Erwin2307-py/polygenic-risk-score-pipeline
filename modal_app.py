@@ -16,6 +16,7 @@ app = modal.App("polygenic-risk-score-calc")
 # Define container image with dependencies and copy local code
 image = (
     modal.Image.debian_slim(python_version="3.11")
+    .apt_install("bcftools")
     .pip_install(
         "pandas>=2.0",
         "numpy>=1.24",
@@ -75,13 +76,18 @@ def compute_prs(
         from src.pgscatalog import load_scores_for_disease, DISEASE_CATALOG
         from src.prs_calculator import calculate_prs, normalize_prs
 
-        # Parse DNA file
+        # Parse DNA file (supports 23andMe, AncestryDNA, VCF, GTC, IDAT)
         file_format = detect_format(filepath)
-        detected_build = detect_build(filepath)
+        detected_build = detect_build(filepath) if file_format not in ("gtc", "idat") else "GRCh37"
         genotypes_df = parse_raw_dna(filepath)
 
         if genotypes_df.empty:
             raise ValueError("Could not parse any variants from file")
+
+        converted_from = None
+        if file_format in ("gtc", "idat"):
+            converted_from = file_format.upper()
+            file_format = "vcf"  # After conversion
 
         # Ensure correct build
         genotypes_df = ensure_build(genotypes_df, target_build="GRCh37")
@@ -95,7 +101,14 @@ def compute_prs(
                     continue
 
                 prs_result = calculate_prs(genotypes_df, scores_df)
-                normalized = normalize_prs(prs_result["raw_prs"], population=ancestry)
+                normalized = normalize_prs(
+                    prs_result["raw_prs"],
+                    population=ancestry,
+                    matched_variants=prs_result["matched_variants"],
+                    total_variants=prs_result["total_variants"],
+                    mean_weight=prs_result.get("mean_weight", 0.0),
+                    std_weight=prs_result.get("std_weight", 0.0),
+                )
 
                 prs_results[disease] = {
                     "raw_prs": prs_result["raw_prs"],
@@ -114,6 +127,7 @@ def compute_prs(
             "metadata": {
                 "filename": filename,
                 "format": file_format,
+                "converted_from": converted_from,
                 "build": detected_build,
                 "ancestry": ancestry,
                 "variant_count": len(genotypes_df),

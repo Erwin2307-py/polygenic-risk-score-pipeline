@@ -11,7 +11,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from weasyprint import HTML, CSS
+try:
+    from weasyprint import HTML, CSS
+    WEASYPRINT_AVAILABLE = True
+except (ImportError, OSError):
+    WEASYPRINT_AVAILABLE = False
+    HTML = None
+    CSS = None
 
 
 # Disease categories for grouping in reports
@@ -1529,6 +1535,12 @@ def generate_pdf_report(
     Returns:
         Path to the generated PDF file
     """
+    if not WEASYPRINT_AVAILABLE:
+        raise RuntimeError(
+            "WeasyPrint is not available. Install system dependencies "
+            "(GTK/Pango) or use HTML report instead."
+        )
+
     html_content = generate_html_report(prs_results, user_info)
 
     # Additional CSS for PDF optimization
