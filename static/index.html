@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PRS Calculator - Polygenic Risk Score</title>
+<meta name="description" content="Calculate your genetic risk for multiple diseases using validated PGS Catalog scores">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+<style>
+:root {
+  --bg-primary: #0b0f1a;
+  --bg-secondary: #111827;
+  --bg-card: rgba(255,255,255,0.04);
+  --bg-card-hover: rgba(255,255,255,0.08);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent-blue: #0ea5e9;
+  --accent-purple: #8b5cf6;
+  --accent-teal: #14b8a6;
+  --gradient-primary: linear-gradient(135deg, #0ea5e9, #8b5cf6);
+  --gradient-hero: linear-gradient(135deg, #0b0f1a 0%, #1e1b4b 50%, #0b0f1a 100%);
+  --border-color: rgba(255,255,255,0.08);
+  --border-glow: rgba(14,165,233,0.3);
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --shadow-glow: 0 0 30px rgba(14,165,233,0.15);
+}
+*{margin:0;padding:0;box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:var(--bg-primary);color:var(--text-primary);line-height:1.6;overflow-x:hidden;}
+a{color:var(--accent-blue);text-decoration:none;transition:color .2s;}
+a:hover{color:var(--accent-purple);}
+.container{max-width:1200px;margin:0 auto;padding:0 24px;}
+
+/* ===== ANIMATIONS ===== */
+@keyframes fadeInUp{from{opacity:0;transform:translateY(30px);}to{opacity:1;transform:translateY(0);}}
+@keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
+@keyframes scaleIn{from{transform:scale(0.8);opacity:0;}to{transform:scale(1);opacity:1;}}
+@keyframes slideRight{from{width:0;}to{width:100%;}}
+@keyframes pulseGlow{0%,100%{box-shadow:0 0 20px rgba(14,165,233,0.2);}50%{box-shadow:0 0 40px rgba(14,165,233,0.4);}}
+@keyframes float{0%,100%{transform:translateY(0);}50%{transform:translateY(-8px);}}
+@keyframes gradientShift{0%{background-position:0% 50%;}50%{background-position:100% 50%;}100%{background-position:0% 50%;}}
+@keyframes spin{to{transform:rotate(360deg);}}
+@keyframes countUp{from{opacity:0;transform:translateY(10px);}to{opacity:1;transform:translateY(0);}}
+@keyframes barGrow{from{width:0;}to{width:var(--target-width);}}
+.animate-fade-in-up{animation:fadeInUp .7s ease forwards;opacity:0;}
+.animate-fade-in{animation:fadeIn .5s ease forwards;opacity:0;}
+.animate-scale-in{animation:scaleIn .5s ease forwards;opacity:0;}
+.delay-1{animation-delay:.1s;} .delay-2{animation-delay:.2s;} .delay-3{animation-delay:.3s;}
+.delay-4{animation-delay:.4s;} .delay-5{animation-delay:.5s;} .delay-6{animation-delay:.6s;}
+
+/* ===== HEADER ===== */
+header{position:fixed;top:0;left:0;right:0;z-index:100;background:rgba(11,15,26,0.85);backdrop-filter:blur(20px);border-bottom:1px solid var(--border-color);transition:all .3s;}
+header.scrolled{background:rgba(11,15,26,0.95);box-shadow:0 4px 30px rgba(0,0,0,0.3);}
+.header-inner{display:flex;align-items:center;justify-content:space-between;height:64px;}
+.logo{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text-primary);}
+.logo-icon{width:36px;height:36px;background:var(--gradient-primary);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;}
+.logo-text{font-weight:700;font-size:1.15rem;background:var(--gradient-primary);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+nav{display:flex;align-items:center;gap:4px;}
+nav a{padding:8px 18px;border-radius:10px;color:var(--text-secondary);font-size:.9rem;font-weight:500;transition:all .2s;}
+nav a:hover,nav a.active{color:var(--text-primary);background:rgba(255,255,255,0.06);}
+.mobile-toggle{display:none;background:none;border:none;color:var(--text-primary);font-size:1.4rem;cursor:pointer;padding:8px;}
+
+/* ===== HERO ===== */
+.hero{padding:140px 0 80px;background:var(--gradient-hero);position:relative;overflow:hidden;}
+.hero::before{content:'';position:absolute;top:0;left:0;right:0;bottom:0;background:radial-gradient(ellipse at 30% 50%,rgba(14,165,233,0.08) 0%,transparent 60%),radial-gradient(ellipse at 70% 50%,rgba(139,92,246,0.08) 0%,transparent 60%);pointer-events:none;}
+.hero-content{position:relative;text-align:center;max-width:800px;margin:0 auto;}
+.hero h1{font-size:clamp(2.2rem,5vw,3.5rem);font-weight:800;line-height:1.15;margin-bottom:20px;background:linear-gradient(135deg,#fff 0%,#cbd5e1 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+.hero p{font-size:1.15rem;color:var(--text-secondary);max-width:640px;margin:0 auto 32px;line-height:1.7;}
+.hero-buttons{display:flex;gap:16px;justify-content:center;margin-bottom:40px;flex-wrap:wrap;}
+.btn{padding:12px 28px;border-radius:12px;font-weight:600;font-size:.95rem;cursor:pointer;transition:all .3s;border:none;display:inline-flex;align-items:center;gap:8px;}
+.btn-primary{background:var(--gradient-primary);color:#fff;box-shadow:0 4px 20px rgba(14,165,233,0.3);}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 8px 30px rgba(14,165,233,0.4);}
+.btn-secondary{background:rgba(255,255,255,0.06);color:var(--text-primary);border:1px solid var(--border-color);}
+.btn-secondary:hover{background:rgba(255,255,255,0.1);border-color:var(--accent-blue);}
+.format-badges{display:flex;gap:10px;justify-content:center;margin-bottom:48px;flex-wrap:wrap;}
+.format-badge{padding:6px 16px;background:rgba(255,255,255,0.06);border:1px solid var(--border-color);border-radius:20px;font-size:.8rem;color:var(--text-secondary);font-weight:500;}
+
+/* ===== STATS ===== */
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;max-width:700px;margin:0 auto;}
+.stat-card{background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-lg);padding:24px;text-align:center;transition:all .3s;}
+.stat-card:hover{border-color:var(--border-glow);box-shadow:var(--shadow-glow);transform:translateY(-4px);}
+.stat-value{font-size:2rem;font-weight:800;background:var(--gradient-primary);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+.stat-label{font-size:.85rem;color:var(--text-secondary);margin-top:4px;}
+
+/* ===== SECTIONS ===== */
+section{padding:80px 0;}
+section:nth-child(even){background:var(--bg-secondary);}
+.section-title{font-size:clamp(1.6rem,3vw,2.2rem);font-weight:700;text-align:center;margin-bottom:12px;}
+.section-subtitle{text-align:center;color:var(--text-secondary);max-width:600px;margin:0 auto 48px;font-size:1rem;}
+
+/* ===== HOW IT WORKS ===== */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;}
+.step-card{background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-xl);padding:32px 24px;text-align:center;position:relative;transition:all .4s;}
+.step-card:hover{border-color:var(--border-glow);box-shadow:var(--shadow-glow);transform:translateY(-6px);}
+.step-number{width:48px;height:48px;border-radius:14px;background:var(--gradient-primary);display:flex;align-items:center;justify-content:center;font-size:1.2rem;font-weight:700;margin:0 auto 20px;color:#fff;}
+.step-icon{font-size:2rem;margin-bottom:16px;display:block;}
+.step-card h3{font-size:1.15rem;font-weight:600;margin-bottom:10px;}
+.step-card p{color:var(--text-secondary);font-size:.9rem;line-height:1.6;}
+
+/* ===== FEATURES ===== */
+.features-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;}
+.feature-item{display:flex;align-items:flex-start;gap:14px;padding:20px;background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-lg);transition:all .3s;}
+.feature-item:hover{border-color:var(--border-glow);background:var(--bg-card-hover);}
+.feature-icon{width:40px;height:40px;min-width:40px;border-radius:10px;background:var(--gradient-primary);display:flex;align-items:center;justify-content:center;color:#fff;font-size:1rem;}
+.feature-item h4{font-size:.95rem;font-weight:600;margin-bottom:4px;}
+.feature-item p{color:var(--text-secondary);font-size:.85rem;line-height:1.5;}
+
+/* ===== RISK GAUGE DEMO ===== */
+.demo-grid{display:grid;grid-template-columns:1fr 1fr;gap:32px;align-items:start;}
+.demo-card{background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-xl);padding:32px;transition:all .3s;}
+.demo-card:hover{border-color:var(--border-glow);box-shadow:var(--shadow-glow);}
+.gauge-container{position:relative;width:220px;height:130px;margin:20px auto;}
+.gauge-bg{position:absolute;bottom:0;left:0;width:220px;height:110px;border-radius:110px 110px 0 0;background:conic-gradient(from 180deg at 50% 100%,#22c55e 0deg,#86efac 45deg,#fbbf24 90deg,#fb923c 135deg,#ef4444 180deg);overflow:hidden;}
+.gauge-mask{position:absolute;bottom:0;left:10px;width:200px;height:100px;border-radius:100px 100px 0 0;background:var(--bg-card);border:none;}
+.gauge-needle{position:absolute;bottom:0;left:50%;width:3px;height:90px;background:var(--text-primary);border-radius:2px;transform-origin:bottom center;transform:rotate(var(--needle-deg,-90deg));transition:transform 1.5s cubic-bezier(0.34,1.56,0.64,1);z-index:2;}
+.gauge-center{position:absolute;bottom:-6px;left:50%;transform:translateX(-50%);width:16px;height:16px;border-radius:50%;background:var(--text-primary);z-index:3;}
+.gauge-value{text-align:center;margin-top:16px;font-size:2.4rem;font-weight:800;}
+.gauge-label{text-align:center;margin-top:4px;}
+.risk-badge{display:inline-block;padding:4px 16px;border-radius:20px;font-size:.85rem;font-weight:600;}
+.risk-elevated{background:rgba(251,146,60,0.15);color:#fb923c;border:1px solid rgba(251,146,60,0.3);}
+.gauge-scale{display:flex;justify-content:space-between;margin-top:8px;font-size:.75rem;color:var(--text-muted);}
+
+/* ===== LIFESTYLE IMPACT ===== */
+.lifestyle-card{position:relative;overflow:hidden;}
+.lifestyle-header{margin-bottom:24px;}
+.lifestyle-header h3{font-size:1.2rem;font-weight:600;margin-bottom:8px;}
+.lifestyle-header p{color:var(--text-secondary);font-size:.9rem;}
+.risk-flow{display:flex;flex-direction:column;gap:12px;}
+.risk-row{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:var(--radius-md);background:rgba(255,255,255,0.02);opacity:0;transform:translateX(-20px);transition:all .5s ease;}
+.risk-row.visible{opacity:1;transform:translateX(0);}
+.risk-row .emoji{font-size:1.4rem;min-width:32px;text-align:center;}
+.risk-row .label{flex:1;font-size:.9rem;color:var(--text-secondary);}
+.risk-row .value{font-weight:700;font-size:1rem;min-width:50px;text-align:right;}
+.risk-row .value.positive{color:var(--success);}
+.risk-row .value.negative{color:var(--danger);}
+.risk-row .value.base{color:var(--warning);}
+.risk-row .value.result{color:var(--accent-blue);font-size:1.3rem;}
+.risk-bar-container{height:8px;background:rgba(255,255,255,0.06);border-radius:4px;overflow:hidden;flex:1;margin:0 12px;}
+.risk-bar-fill{height:100%;border-radius:4px;transition:width 1s ease;background:var(--gradient-primary);}
+.risk-divider{height:1px;background:var(--border-color);margin:4px 0;}
+.replay-btn{margin-top:20px;padding:8px 20px;background:rgba(255,255,255,0.06);border:1px solid var(--border-color);border-radius:10px;color:var(--text-secondary);cursor:pointer;font-size:.85rem;transition:all .2s;}
+.replay-btn:hover{background:rgba(255,255,255,0.1);color:var(--text-primary);}
+
+/* ===== UPLOAD SECTION ===== */
+.upload-section{max-width:680px;margin:0 auto;}
+.upload-card{background:var(--bg-card);border:2px dashed var(--border-color);border-radius:var(--radius-xl);padding:48px 32px;text-align:center;transition:all .3s;cursor:pointer;position:relative;}
+.upload-card:hover,.upload-card.dragover{border-color:var(--accent-blue);background:rgba(14,165,233,0.04);box-shadow:var(--shadow-glow);}
+.upload-card .icon{font-size:2.5rem;color:var(--accent-blue);margin-bottom:16px;}
+.upload-card h3{font-size:1.1rem;font-weight:600;margin-bottom:8px;}
+.upload-card p{color:var(--text-secondary);font-size:.9rem;}
+.upload-card input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;}
+.file-info{margin-top:16px;padding:12px 16px;background:rgba(14,165,233,0.08);border:1px solid rgba(14,165,233,0.2);border-radius:var(--radius-md);display:none;align-items:center;gap:10px;}
+.file-info.visible{display:flex;}
+.file-info .name{flex:1;font-size:.9rem;color:var(--text-primary);text-align:left;}
+.file-info .remove{background:none;border:none;color:var(--danger);cursor:pointer;font-size:1rem;padding:4px;}
+.ancestry-select{width:100%;margin-top:20px;padding:14px 18px;background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-md);color:var(--text-primary);font-size:.95rem;appearance:none;cursor:pointer;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%2394a3b8' viewBox='0 0 16 16'%3E%3Cpath d='M8 12L2 6h12z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 16px center;}
+.ancestry-select:focus{outline:none;border-color:var(--accent-blue);box-shadow:0 0 0 3px rgba(14,165,233,0.15);}
+.ancestry-select option{background:var(--bg-secondary);color:var(--text-primary);}
+.compute-btn{width:100%;margin-top:20px;padding:16px;font-size:1.05rem;}
+.compute-btn:disabled{opacity:.5;cursor:not-allowed;transform:none !important;}
+
+/* ===== RESULTS ===== */
+.results-container{display:none;margin-top:40px;}
+.results-container.visible{display:block;}
+.results-header{text-align:center;margin-bottom:32px;padding:24px;background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-xl);}
+.results-header h2{font-size:1.5rem;margin-bottom:8px;}
+.results-meta{display:flex;gap:20px;justify-content:center;flex-wrap:wrap;color:var(--text-secondary);font-size:.9rem;}
+.results-meta span{display:flex;align-items:center;gap:6px;}
+.results-summary{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:20px 0;}
+.summary-badge{padding:6px 16px;border-radius:20px;font-size:.85rem;font-weight:600;display:flex;align-items:center;gap:6px;}
+.results-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;margin-top:24px;}
+.result-card{padding:20px;border-radius:var(--radius-lg);border:1px solid;transition:all .3s;opacity:0;transform:translateY(20px);}
+.result-card.visible{opacity:1;transform:translateY(0);}
+.result-card-header{display:flex;justify-content:space-between;align-items:flex-start;}
+.result-card h4{font-size:1.05rem;font-weight:600;margin-bottom:4px;}
+.result-card .variants{font-size:.8rem;color:var(--text-muted);}
+.result-percentile{text-align:right;}
+.result-percentile .value{font-size:1.8rem;font-weight:800;line-height:1;}
+.result-percentile .badge{display:inline-block;padding:3px 12px;border-radius:20px;font-size:.75rem;font-weight:600;margin-top:6px;}
+.result-bar{margin-top:12px;height:6px;border-radius:3px;background:linear-gradient(to right,#22c55e 0%,#86efac 25%,#fbbf24 50%,#fb923c 75%,#ef4444 100%);position:relative;}
+.result-marker{position:absolute;top:-4px;width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid;transform:translateX(-50%);box-shadow:0 2px 6px rgba(0,0,0,.3);transition:left 1s ease;}
+.loading-overlay{display:none;flex-direction:column;align-items:center;padding:60px;gap:16px;}
+.loading-overlay.visible{display:flex;}
+.spinner{width:48px;height:48px;border:4px solid var(--border-color);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 1s linear infinite;}
+
+/* ===== DISCLAIMER ===== */
+.disclaimer{background:rgba(245,158,11,0.06);border:1px solid rgba(245,158,11,0.2);border-radius:var(--radius-xl);padding:24px;margin-top:60px;}
+.disclaimer h4{color:var(--warning);font-size:.95rem;margin-bottom:8px;display:flex;align-items:center;gap:8px;}
+.disclaimer p{color:var(--text-secondary);font-size:.85rem;line-height:1.7;}
+
+/* ===== FOOTER ===== */
+footer{background:var(--bg-secondary);border-top:1px solid var(--border-color);padding:60px 0 32px;margin-top:0;}
+.footer-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:32px;margin-bottom:40px;}
+.footer-section h4{font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-primary);margin-bottom:16px;font-weight:600;}
+.footer-section a,.footer-section span{display:block;color:var(--text-muted);font-size:.85rem;margin-bottom:8px;transition:color .2s;}
+.footer-section a:hover{color:var(--accent-blue);}
+.footer-bottom{border-top:1px solid var(--border-color);padding-top:24px;text-align:center;}
+.footer-attribution{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--text-secondary);font-size:.85rem;margin-bottom:8px;}
+.footer-copyright{color:var(--text-muted);font-size:.75rem;}
+
+/* ===== RESPONSIVE ===== */
+@media(max-width:768px){
+  .stats{grid-template-columns:1fr;}
+  .steps{grid-template-columns:1fr;}
+  .demo-grid{grid-template-columns:1fr;}
+  .features-grid{grid-template-columns:1fr;}
+  .footer-grid{grid-template-columns:repeat(2,1fr);}
+  .results-grid{grid-template-columns:1fr;}
+  nav{display:none;position:absolute;top:64px;left:0;right:0;background:rgba(11,15,26,0.98);flex-direction:column;padding:16px;border-bottom:1px solid var(--border-color);}
+  nav.open{display:flex;}
+  .mobile-toggle{display:block;}
+  .hero{padding:110px 0 60px;}
+  .hero h1{font-size:2rem;}
+}
+@media(max-width:480px){
+  .footer-grid{grid-template-columns:1fr;}
+  .hero-buttons{flex-direction:column;align-items:center;}
+}
+</style>
+</head>
+<body>
+
+<!-- ===== HEADER ===== -->
+<header id="header">
+  <div class="container header-inner">
+    <a href="#" class="logo">
+      <div class="logo-icon"><i class="fas fa-dna"></i></div>
+      <span class="logo-text">PRS Calculator</span>
+    </a>
+    <nav id="nav">
+      <a href="#" class="active">Home</a>
+      <a href="#methodology">Methodology</a>
+      <a href="#about">About</a>
+    </nav>
+    <button class="mobile-toggle" onclick="document.getElementById('nav').classList.toggle('open')">
+      <i class="fas fa-bars"></i>
+    </button>
+  </div>
+</header>
+
+<!-- ===== HERO ===== -->
+<section class="hero">
+  <div class="container hero-content">
+    <h1 class="animate-fade-in-up">Understand Your Genetic Risk Profile</h1>
+    <p class="animate-fade-in-up delay-1">Calculate polygenic risk scores for 50+ diseases using validated scores from the PGS Catalog. Upload your DNA data and get comprehensive insights in minutes.</p>
+    <div class="hero-buttons animate-fade-in-up delay-2">
+      <a href="#upload" class="btn btn-primary"><i class="fas fa-rocket"></i> Start Here</a>
+      <a href="#how-it-works" class="btn btn-secondary"><i class="fas fa-info-circle"></i> Learn More</a>
+    </div>
+    <div class="format-badges animate-fade-in-up delay-3">
+      <span class="format-badge">23andMe</span>
+      <span class="format-badge">AncestryDNA</span>
+      <span class="format-badge">VCF</span>
+      <span class="format-badge">Illumina GTC</span>
+      <span class="format-badge">Illumina IDAT</span>
+    </div>
+    <div class="stats animate-fade-in-up delay-4">
+      <div class="stat-card">
+        <div class="stat-value" data-count="50">50+</div>
+        <div class="stat-label">Diseases Analyzed</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value">5</div>
+        <div class="stat-label">Ancestries Supported</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value"><i class="fas fa-check-circle" style="font-size:1.6rem;"></i></div>
+        <div class="stat-label">PGS Catalog Validated</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== HOW IT WORKS ===== -->
+<section id="how-it-works">
+  <div class="container">
+    <h2 class="section-title">How It Works</h2>
+    <p class="section-subtitle">Three simple steps to understand your genetic risk profile</p>
+    <div class="steps">
+      <div class="step-card animate-fade-in-up delay-1">
+        <div class="step-number">1</div>
+        <span class="step-icon"><i class="fas fa-cloud-upload-alt" style="color:var(--accent-blue);"></i></span>
+        <h3>Upload DNA File</h3>
+        <p>Securely upload your genetic data from 23andMe, AncestryDNA, VCF, or Illumina GTC/IDAT format.</p>
+      </div>
+      <div class="step-card animate-fade-in-up delay-2">
+        <div class="step-number">2</div>
+        <span class="step-icon"><i class="fas fa-clipboard-list" style="color:var(--accent-purple);"></i></span>
+        <h3>Complete Questionnaire</h3>
+        <p>Add lifestyle and family history data for more accurate risk assessment.</p>
+      </div>
+      <div class="step-card animate-fade-in-up delay-3">
+        <div class="step-number">3</div>
+        <span class="step-icon"><i class="fas fa-chart-bar" style="color:var(--accent-teal);"></i></span>
+        <h3>Get Results</h3>
+        <p>Receive comprehensive polygenic risk scores for 50+ diseases.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== FEATURES ===== -->
+<section id="features">
+  <div class="container">
+    <h2 class="section-title">Features</h2>
+    <p class="section-subtitle">Powered by the world's largest polygenic score repository</p>
+    <div class="features-grid">
+      <div class="feature-item animate-fade-in-up delay-1">
+        <div class="feature-icon"><i class="fas fa-shield-alt"></i></div>
+        <div><h4>PGS Catalog Validated</h4><p>All scores validated against peer-reviewed publications from the PGS Catalog.</p></div>
+      </div>
+      <div class="feature-item animate-fade-in-up delay-2">
+        <div class="feature-icon"><i class="fas fa-globe"></i></div>
+        <div><h4>5 Ancestry Groups</h4><p>Accurate population-specific normalization for EUR, AFR, EAS, SAS, AMR.</p></div>
+      </div>
+      <div class="feature-item animate-fade-in-up delay-3">
+        <div class="feature-icon"><i class="fas fa-database"></i></div>
+        <div><h4>50+ Diseases & Traits</h4><p>Comprehensive analysis covering cardiovascular, metabolic, neurological and more.</p></div>
+      </div>
+      <div class="feature-item animate-fade-in-up delay-4">
+        <div class="feature-icon"><i class="fas fa-heartbeat"></i></div>
+        <div><h4>Lifestyle Integration</h4><p>Modifiable risk factors from questionnaire adjust your genetic risk scores.</p></div>
+      </div>
+      <div class="feature-item animate-fade-in-up delay-5">
+        <div class="feature-icon"><i class="fas fa-chart-pie"></i></div>
+        <div><h4>Risk Categorization</h4><p>Clear categories from Very Low to High with population percentile ranking.</p></div>
+      </div>
+      <div class="feature-item animate-fade-in-up delay-6">
+        <div class="feature-icon"><i class="fas fa-graduation-cap"></i></div>
+        <div><h4>Educational Resources</h4><p>Understand what your scores mean with detailed explanations and context.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== INTERACTIVE DEMOS ===== -->
+<section id="methodology">
+  <div class="container">
+    <h2 class="section-title">Interactive Demonstrations</h2>
+    <p class="section-subtitle">See how polygenic risk scores work in practice</p>
+    <div class="demo-grid">
+      <!-- Risk Gauge -->
+      <div class="demo-card">
+        <h3 style="margin-bottom:4px;">Example: Type 2 Diabetes</h3>
+        <p style="color:var(--text-secondary);font-size:.85rem;margin-bottom:20px;">Risk gauge showing population percentile</p>
+        <div class="gauge-container">
+          <div class="gauge-bg"></div>
+          <div class="gauge-mask"></div>
+          <div class="gauge-needle" id="gaugeNeedle"></div>
+          <div class="gauge-center"></div>
+        </div>
+        <div class="gauge-value" style="color:#fb923c;" id="gaugeValue">0.0</div>
+        <div class="gauge-label">
+          <span class="risk-badge risk-elevated">Elevated</span>
+          <span style="color:var(--text-muted);font-size:.8rem;margin-left:8px;">percentile</span>
+        </div>
+        <div class="gauge-scale"><span>0 - Low Risk</span><span>High Risk - 100</span></div>
+      </div>
+
+      <!-- Lifestyle Impact -->
+      <div class="demo-card lifestyle-card">
+        <div class="lifestyle-header">
+          <h3>Lifestyle Impact Animation</h3>
+          <p>Genetics isn't destiny. Watch how modifiable factors can adjust your genetic risk.</p>
+        </div>
+        <div class="risk-flow" id="riskFlow">
+          <div class="risk-row" data-delay="0">
+            <span class="emoji">&#129516;</span>
+            <span class="label">Genetic Base</span>
+            <div class="risk-bar-container"><div class="risk-bar-fill" style="width:0;background:linear-gradient(90deg,var(--warning),var(--danger));"></div></div>
+            <span class="value base">60%</span>
+          </div>
+          <div class="risk-row" data-delay="600">
+            <span class="emoji">&#128685;</span>
+            <span class="label">No Smoking</span>
+            <div class="risk-bar-container"><div class="risk-bar-fill" style="width:0;background:var(--success);"></div></div>
+            <span class="value positive">-8%</span>
+          </div>
+          <div class="risk-row" data-delay="1200">
+            <span class="emoji">&#127939;</span>
+            <span class="label">Regular Exercise</span>
+            <div class="risk-bar-container"><div class="risk-bar-fill" style="width:0;background:var(--success);"></div></div>
+            <span class="value positive">-12%</span>
+          </div>
+          <div class="risk-row" data-delay="1800">
+            <span class="emoji">&#129388;</span>
+            <span class="label">Healthy Diet</span>
+            <div class="risk-bar-container"><div class="risk-bar-fill" style="width:0;background:var(--success);"></div></div>
+            <span class="value positive">-7%</span>
+          </div>
+          <div class="risk-divider"></div>
+          <div class="risk-row" data-delay="2400">
+            <span class="emoji">&#128202;</span>
+            <span class="label"><strong>Final Adjusted Risk</strong></span>
+            <div class="risk-bar-container"><div class="risk-bar-fill" style="width:0;background:var(--gradient-primary);"></div></div>
+            <span class="value result">33%</span>
+          </div>
+        </div>
+        <button class="replay-btn" onclick="playLifestyleAnimation()"><i class="fas fa-redo"></i> Replay</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== UPLOAD ===== -->
+<section id="upload">
+  <div class="container">
+    <h2 class="section-title">Calculate Your Risk Scores</h2>
+    <p class="section-subtitle">Upload your DNA file to get started</p>
+    <div class="upload-section">
+      <div class="upload-card" id="uploadCard">
+        <div class="icon"><i class="fas fa-cloud-upload-alt"></i></div>
+        <h3>Drag & drop your DNA file here</h3>
+        <p>Supports 23andMe, AncestryDNA, VCF, Illumina GTC & IDAT formats</p>
+        <input type="file" id="fileInput" accept=".txt,.csv,.tsv,.vcf,.vcf.gz,.zip,.gtc,.idat">
+      </div>
+      <div class="file-info" id="fileInfo">
+        <i class="fas fa-file-alt" style="color:var(--accent-blue);"></i>
+        <span class="name" id="fileName"></span>
+        <button class="remove" onclick="clearFile()"><i class="fas fa-times"></i></button>
+      </div>
+      <select class="ancestry-select" id="ancestrySelect">
+        <option value="EUR">European (EUR)</option>
+        <option value="AFR">African (AFR)</option>
+        <option value="EAS">East Asian (EAS)</option>
+        <option value="AMR">Latino/Admixed American (AMR)</option>
+        <option value="SAS">South Asian (SAS)</option>
+      </select>
+      <button class="btn btn-primary compute-btn" id="computeBtn" onclick="computePRS()" disabled>
+        <i class="fas fa-calculator"></i> Calculate Risk Scores
+      </button>
+
+      <!-- Loading -->
+      <div class="loading-overlay" id="loading">
+        <div class="spinner"></div>
+        <p style="color:var(--text-secondary);font-size:1.05rem;">Analyzing your DNA...</p>
+        <p style="color:var(--text-muted);font-size:.85rem;">This may take up to 2 minutes</p>
+      </div>
+
+      <!-- Results -->
+      <div class="results-container" id="results"></div>
+
+      <!-- Disclaimer -->
+      <div class="disclaimer">
+        <h4><i class="fas fa-exclamation-triangle"></i> Medical Disclaimer</h4>
+        <p>This tool provides genetic risk estimates for <strong>educational and research purposes only</strong>. Results should NOT be used for medical decisions. Polygenic risk scores represent only one factor in disease susceptibility and do not account for environmental factors, lifestyle, or family history. <strong>Always consult a qualified healthcare provider</strong> or genetic counselor for personalized medical advice.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== FOOTER ===== -->
+<footer id="about">
+  <div class="container">
+    <div class="footer-grid">
+      <div class="footer-section">
+        <h4>Resources</h4>
+        <a href="#methodology">Methodology</a>
+        <a href="#about">About Us</a>
+        <a href="https://www.pgscatalog.org" target="_blank" rel="noopener">PGS Catalog</a>
+      </div>
+      <div class="footer-section">
+        <h4>Legal</h4>
+        <a href="#">Privacy Policy</a>
+        <a href="#">Terms of Service</a>
+        <a href="#">Medical Disclaimer</a>
+      </div>
+      <div class="footer-section">
+        <h4>Supported Formats</h4>
+        <span>23andMe</span>
+        <span>AncestryDNA</span>
+        <span>VCF Files</span>
+        <span>Illumina GTC</span>
+        <span>Illumina IDAT</span>
+      </div>
+      <div class="footer-section">
+        <h4>Ancestry Support</h4>
+        <span>European (EUR)</span>
+        <span>African (AFR)</span>
+        <span>East Asian (EAS)</span>
+        <span>South Asian (SAS)</span>
+        <span>Latino/Admixed (AMR)</span>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <div class="footer-attribution">
+        <span>Powered by</span>
+        <a href="https://www.pgscatalog.org" target="_blank" rel="noopener" style="font-weight:600;">
+          <i class="fas fa-dna"></i> PGS Catalog
+        </a>
+        <span>validated polygenic scores</span>
+      </div>
+      <p class="footer-copyright">2026 PRS Calculator. For research and educational purposes only.</p>
+    </div>
+  </div>
+</footer>
+
+<script>
+// ===== HEADER SCROLL =====
+window.addEventListener('scroll',()=>{
+  document.getElementById('header').classList.toggle('scrolled',window.scrollY>50);
+});
+
+// ===== INTERSECTION OBSERVER FOR ANIMATIONS =====
+const observer=new IntersectionObserver((entries)=>{
+  entries.forEach(e=>{
+    if(e.isIntersecting){
+      e.target.style.animationPlayState='running';
+      observer.unobserve(e.target);
+    }
+  });
+},{threshold:0.1});
+document.querySelectorAll('.animate-fade-in-up,.animate-fade-in,.animate-scale-in').forEach(el=>{
+  el.style.animationPlayState='paused';
+  observer.observe(el);
+});
+
+// ===== GAUGE ANIMATION =====
+function animateGauge(){
+  const target=72.5;
+  const needle=document.getElementById('gaugeNeedle');
+  const valueEl=document.getElementById('gaugeValue');
+  const deg=-90+(target/100)*180;
+  setTimeout(()=>{needle.style.setProperty('--needle-deg',deg+'deg');needle.style.transform='rotate('+deg+'deg)';},500);
+  let current=0;
+  const interval=setInterval(()=>{
+    current+=0.7;
+    if(current>=target){current=target;clearInterval(interval);}
+    valueEl.textContent=current.toFixed(1);
+  },20);
+}
+const gaugeObserver=new IntersectionObserver((entries)=>{
+  entries.forEach(e=>{if(e.isIntersecting){animateGauge();gaugeObserver.unobserve(e.target);}});
+},{threshold:0.3});
+gaugeObserver.observe(document.querySelector('.gauge-container'));
+
+// ===== LIFESTYLE ANIMATION =====
+function playLifestyleAnimation(){
+  const rows=document.querySelectorAll('#riskFlow .risk-row');
+  const bars=[60,15,22,13,33];
+  rows.forEach((r,i)=>{r.classList.remove('visible');r.querySelector('.risk-bar-fill').style.width='0';});
+  rows.forEach((r,i)=>{
+    const delay=parseInt(r.dataset.delay)||0;
+    setTimeout(()=>{
+      r.classList.add('visible');
+      setTimeout(()=>{r.querySelector('.risk-bar-fill').style.width=bars[i]+'%';},100);
+    },delay);
+  });
+}
+const lifestyleObserver=new IntersectionObserver((entries)=>{
+  entries.forEach(e=>{if(e.isIntersecting){playLifestyleAnimation();lifestyleObserver.unobserve(e.target);}});
+},{threshold:0.3});
+lifestyleObserver.observe(document.getElementById('riskFlow'));
+
+// ===== FILE UPLOAD =====
+const fileInput=document.getElementById('fileInput');
+const uploadCard=document.getElementById('uploadCard');
+const fileInfo=document.getElementById('fileInfo');
+const fileName=document.getElementById('fileName');
+const computeBtn=document.getElementById('computeBtn');
+let selectedFile=null;
+
+uploadCard.addEventListener('dragover',(e)=>{e.preventDefault();uploadCard.classList.add('dragover');});
+uploadCard.addEventListener('dragleave',()=>{uploadCard.classList.remove('dragover');});
+uploadCard.addEventListener('drop',(e)=>{
+  e.preventDefault();uploadCard.classList.remove('dragover');
+  if(e.dataTransfer.files.length){handleFile(e.dataTransfer.files[0]);}
+});
+fileInput.addEventListener('change',(e)=>{if(e.target.files.length)handleFile(e.target.files[0]);});
+
+function handleFile(file){
+  selectedFile=file;
+  fileName.textContent=file.name+' ('+formatSize(file.size)+')';
+  fileInfo.classList.add('visible');
+  computeBtn.disabled=false;
+}
+function clearFile(){
+  selectedFile=null;fileInput.value='';
+  fileInfo.classList.remove('visible');
+  computeBtn.disabled=true;
+}
+function formatSize(b){if(b<1024)return b+'B';if(b<1048576)return(b/1024).toFixed(1)+'KB';return(b/1048576).toFixed(1)+'MB';}
+
+// ===== COMPUTE PRS =====
+const RISK_COLORS={'Very Low':'#22c55e','Low':'#86efac','Average':'#fbbf24','Elevated':'#fb923c','High':'#ef4444','Unknown':'#64748b'};
+const RISK_BG={'Very Low':'rgba(34,197,94,0.08)','Low':'rgba(134,239,172,0.08)','Average':'rgba(251,191,36,0.08)','Elevated':'rgba(251,146,60,0.08)','High':'rgba(239,68,68,0.08)','Unknown':'rgba(100,116,139,0.08)'};
+
+async function computePRS(){
+  if(!selectedFile)return;
+  const loading=document.getElementById('loading');
+  const results=document.getElementById('results');
+  loading.classList.add('visible');
+  results.classList.remove('visible');
+  results.innerHTML='';
+  computeBtn.disabled=true;
+
+  const formData=new FormData();
+  formData.append('file',selectedFile);
+  formData.append('ancestry',document.getElementById('ancestrySelect').value);
+
+  try{
+    const resp=await fetch('/api/compute',{method:'POST',body:formData});
+    const data=await resp.json();
+    loading.classList.remove('visible');
+
+    if(data.error){
+      results.innerHTML='<div style="text-align:center;padding:40px;color:var(--danger);"><i class="fas fa-exclamation-circle" style="font-size:2rem;margin-bottom:12px;display:block;"></i><p>'+data.error+'</p></div>';
+      results.classList.add('visible');
+      computeBtn.disabled=false;
+      return;
+    }
+
+    renderResults(data);
+    results.classList.add('visible');
+    results.scrollIntoView({behavior:'smooth',block:'start'});
+  }catch(err){
+    loading.classList.remove('visible');
+    results.innerHTML='<div style="text-align:center;padding:40px;color:var(--danger);"><i class="fas fa-exclamation-circle" style="font-size:2rem;margin-bottom:12px;display:block;"></i><p>Connection error: '+err.message+'</p></div>';
+    results.classList.add('visible');
+  }
+  computeBtn.disabled=false;
+}
+
+function renderResults(data){
+  const r=document.getElementById('results');
+  const info=data.file_info;
+  const diseases=Object.entries(data.results);
+
+  // Count categories
+  const counts={};
+  diseases.forEach(([_,d])=>{counts[d.risk_category]=(counts[d.risk_category]||0)+1;});
+
+  let summaryHTML='';
+  ['High','Elevated','Average','Low','Very Low'].forEach(cat=>{
+    if(counts[cat]){
+      summaryHTML+='<span class="summary-badge" style="background:'+RISK_BG[cat]+';color:'+RISK_COLORS[cat]+';border:1px solid '+(RISK_COLORS[cat]||'#ccc')+'40;"><strong>'+counts[cat]+'</strong> '+cat+'</span>';
+    }
+  });
+
+  let cardsHTML='';
+  diseases.sort((a,b)=>b[1].percentile-a[1].percentile);
+  diseases.forEach(([key,d],i)=>{
+    const color=RISK_COLORS[d.risk_category]||'#64748b';
+    const bg=RISK_BG[d.risk_category]||'rgba(100,116,139,0.08)';
+    cardsHTML+=`
+    <div class="result-card" style="background:${bg};border-color:${color}30;" data-delay="${i*60}">
+      <div class="result-card-header">
+        <div>
+          <h4>${d.display_name}</h4>
+          <span class="variants">${d.matched_variants.toLocaleString()} / ${d.total_variants.toLocaleString()} variants</span>
+        </div>
+        <div class="result-percentile">
+          <div class="value" style="color:${color};">${d.percentile.toFixed(1)}%</div>
+          <span class="badge" style="background:${color};color:#fff;">${d.risk_category}</span>
+        </div>
+      </div>
+      <div class="result-bar">
+        <div class="result-marker" style="left:${d.percentile}%;border-color:${color};"></div>
+      </div>
+    </div>`;
+  });
+
+  r.innerHTML=`
+    <div class="results-header animate-fade-in">
+      <h2><i class="fas fa-chart-line" style="color:var(--accent-blue);margin-right:8px;"></i>Analysis Complete</h2>
+      <div class="results-meta">
+        <span><i class="fas fa-file"></i> ${info.filename}</span>
+        <span><i class="fas fa-code-branch"></i> ${info.converted_from ? info.converted_from+' &rarr; ' : ''}${info.format.toUpperCase()} / ${info.build}</span>
+        <span><i class="fas fa-dna"></i> ${info.variant_count.toLocaleString()} variants</span>
+        <span><i class="fas fa-globe"></i> ${data.ancestry_name}</span>
+      </div>
+      <div class="results-summary">${summaryHTML}</div>
+    </div>
+    <div class="results-grid">${cardsHTML}</div>`;
+
+  // Animate cards
+  setTimeout(()=>{
+    document.querySelectorAll('.result-card').forEach((card,i)=>{
+      setTimeout(()=>{card.classList.add('visible');},i*60);
+    });
+  },200);
+}
+</script>
+</body>
+</html>
