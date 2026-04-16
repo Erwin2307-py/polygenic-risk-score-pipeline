@@ -117,15 +117,18 @@ def genotypes_to_vcf(
     df = genotypes_df[genotypes_df["chrom"].astype(str) == str(chrom)].copy()
     df = df.sort_values("pos")
 
-    # Filter to biallelic SNPs
-    df = df[df["allele1"].str.len() == 1]
-    df = df[df["allele2"].str.len() == 1]
-    df = df[~df["allele1"].isin(["-", "--", "0", ""])]
-    df = df[~df["allele2"].isin(["-", "--", "0", ""])]
+    # Filter to biallelic SNPs with valid bases
+    valid_bases = {"A", "C", "G", "T"}
+    df = df[
+        (df["allele1"].str.len() == 1) &
+        (df["allele2"].str.len() == 1) &
+        (df["allele1"].isin(valid_bases)) &
+        (df["allele2"].isin(valid_bases))
+    ]
 
-    # BEAGLE requires biallelic variants with a real ALT allele.
-    # Homozygous reference-only rows (ALT=.) cause ArrayIndexOutOfBoundsException.
-    # Keep only heterozygous or homozygous-alt variants.
+    # BEAGLE needs biallelic variants with a real ALT allele.
+    # Homozygous rows (ALT=.) crash some BEAGLE versions with
+    # ArrayIndexOutOfBoundsException, so keep only heterozygous sites.
     df = df[df["allele1"] != df["allele2"]].copy()
 
     if len(df) == 0:
@@ -138,12 +141,8 @@ def genotypes_to_vcf(
         f.write(f"#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_id}\n")
 
         for _, row in df.iterrows():
-            ref = row["allele1"]
-            alt = row["allele2"]
-            gt = "0/1"
-
             rsid = row.get("rsid", ".")
-            f.write(f"{chrom}\t{int(row['pos'])}\t{rsid}\t{ref}\t{alt}\t.\tPASS\t.\tGT\t{gt}\n")
+            f.write(f"{chrom}\t{int(row['pos'])}\t{rsid}\t{row['allele1']}\t{row['allele2']}\t.\tPASS\t.\tGT\t0/1\n")
 
     return output_path
 
@@ -375,6 +374,7 @@ def run_local_imputation(
 
     all_imputed = []
     imputed_chroms = []
+    skipped_reasons = {}  # chrom -> reason
     total = len(target_chroms)
 
     for i, chrom in enumerate(target_chroms):
@@ -385,7 +385,18 @@ def run_local_imputation(
         chrom_vcf = work_dir / f"input_chr{chrom}.vcf"
         result = genotypes_to_vcf(genotypes_df, chrom_vcf, chrom)
         if result is None:
-            logger.warning(f"No variants for chr{chrom}, skipping")
+            reason = f"no heterozygous variants"
+            logger.warning(f"chr{chrom}: {reason}, skipping")
+            skipped_reasons[chrom] = reason
+            continue
+
+        # Count data lines — BEAGLE crashes with too few variants
+        with open(chrom_vcf) as _f:
+            n_variants = sum(1 for line in _f if not line.startswith("#"))
+        if n_variants < 50:
+            reason = f"only {n_variants} variants (need >=50 for BEAGLE)"
+            logger.warning(f"chr{chrom}: {reason} — skipping")
+            skipped_reasons[chrom] = reason
             continue
 
         # Run BEAGLE
@@ -454,9 +465,17 @@ def run_local_imputation(
         "total_variants": len(merged),
         "chromosomes_attempted": len(target_chroms),
         "chromosomes_succeeded": len(imputed_chroms),
+        "chromosomes_skipped": skipped_reasons if skipped_reasons else None,
         "build": build,
         "gp_threshold": gp_threshold,
     }
+
+    if imputed_count == 0 and skipped_reasons:
+        stats["warning"] = (
+            f"Imputation skipped for all chromosomes. "
+            f"Reasons: {'; '.join(f'chr{c}: {r}' for c, r in skipped_reasons.items())}. "
+            f"A typical genotyping file needs >=50 heterozygous variants per chromosome."
+        )
 
     return {
         "genotypes_df": merged,

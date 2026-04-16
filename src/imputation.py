@@ -9,8 +9,10 @@ API Documentation: https://imputationserver.sph.umich.edu/api/v2
 
 import os
 import gzip
+import struct
 import time
 import json
+import zlib
 from pathlib import Path
 from typing import Optional
 
@@ -19,7 +21,57 @@ import numpy as np
 import requests
 
 MICHIGAN_API_BASE = "https://imputationserver.sph.umich.edu/api/v2"
+MICHIGAN_APP_ID = "imputationserver2@2.0.11"
 CACHE_DIR = Path("data/cache/imputation")
+
+
+def _bgzf_block(data: bytes) -> bytes:
+    """Compress a single BGZF block (max 64KB uncompressed)."""
+    # Raw deflate (wbits=-15 gives raw deflate without zlib/gzip wrapper)
+    deflated = zlib.compress(data, zlib.Z_BEST_COMPRESSION, wbits=-15)
+
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    input_size = len(data) & 0xFFFFFFFF
+
+    # Extra field: SI1='B', SI2='C', SLEN=2, BSIZE=block_size-1
+    # Total block = header(16+XLEN) + deflated + trailer(8)
+    xlen = 6  # BC subfield is always 6 bytes
+    block_size = 10 + 2 + xlen + len(deflated) + 8
+    extra = struct.pack("<BBHH", 0x42, 0x43, 2, block_size - 1)
+
+    header = struct.pack("<BBBBIBBH",
+        0x1F,   # ID1 (gzip magic byte 1) — but pack as separate bytes
+        0x8B,   # ID2 (gzip magic byte 2)
+        0x08,   # CM (deflate)
+        0x04,   # FLG (FEXTRA)
+        0,      # MTIME
+        0x00,   # XFL
+        0xFF,   # OS
+        xlen,   # XLEN
+    )
+
+    trailer = struct.pack("<II", crc, input_size)
+    return header + extra + deflated + trailer
+
+
+# Empty BGZF EOF block (required by spec)
+_BGZF_EOF = bytes([
+    0x1F, 0x8B, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xFF, 0x06, 0x00, 0x42, 0x43, 0x02, 0x00,
+    0x1B, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+])
+
+
+def write_bgzf(path: Path, text: str):
+    """Write text to a BGZF-compressed file (compatible with tabix/Michigan)."""
+    data = text.encode("utf-8")
+    max_block = 65280  # leave headroom under 65536
+
+    with open(path, "wb") as f:
+        for i in range(0, len(data), max_block):
+            f.write(_bgzf_block(data[i:i + max_block]))
+        f.write(_BGZF_EOF)
 
 
 def ensure_cache_dir():
@@ -63,24 +115,36 @@ def prepare_vcf_for_imputation(
     df = df[~df["allele1"].isin(["-", "--", "0", ""])]
     df = df[~df["allele2"].isin(["-", "--", "0", ""])]
 
-    # QC: Keep only SNPs (single nucleotide)
-    df = df[df["allele1"].str.len() == 1]
-    df = df[df["allele2"].str.len() == 1]
+    # QC: Keep only biallelic SNPs with valid bases
+    valid_bases = {"A", "C", "G", "T"}
+    df = df[
+        (df["allele1"].str.len() == 1) &
+        (df["allele2"].str.len() == 1) &
+        (df["allele1"].isin(valid_bases)) &
+        (df["allele2"].isin(valid_bases))
+    ]
+
+    # Michigan requires heterozygous or homozygous-ALT variants (skip monomorphic)
+    df = df[df["allele1"] != df["allele2"]].copy()
 
     # Sort by chromosome and position
     df = df.sort_values(["chrom_num", "pos"])
 
     vcf_files = []
 
-    # VCF header template
-    header = """##fileformat=VCFv4.2
-##source=PRSCalculator
-##INFO=<ID=.,Number=.,Type=String,Description=".">
-##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
-#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample}
-""".format(sample=sample_id)
+    header_lines = [
+        "##fileformat=VCFv4.2",
+        "##source=PRSCalculator",
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+    ]
 
-    # Write VCF per chromosome
+    # Michigan v2 requires >=5 samples. Add dummy samples with missing GT (./.)
+    # so the real sample gets proper imputation.
+    dummy_count = 4
+    all_samples = [sample_id] + [f"DUMMY{i}" for i in range(1, dummy_count + 1)]
+    dummy_gt = "\t".join(["./." for _ in range(dummy_count)])
+
+    # Write BGZF-compressed VCF per chromosome
     for chrom in sorted(df["chrom_num"].unique()):
         chrom_df = df[df["chrom_num"] == chrom].copy()
 
@@ -89,25 +153,16 @@ def prepare_vcf_for_imputation(
 
         vcf_path = output_dir / f"chr{int(chrom)}.vcf.gz"
 
-        with gzip.open(vcf_path, "wt") as f:
-            f.write(header)
+        lines = list(header_lines)
+        lines.append("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(all_samples))
 
-            for _, row in chrom_df.iterrows():
-                # Determine REF/ALT and genotype
-                # Assume first allele is reference for simplicity
-                # In production, would look up from reference genome
-                ref = row["allele1"]
-                alt = row["allele2"] if row["allele2"] != row["allele1"] else "."
+        for _, row in chrom_df.iterrows():
+            lines.append(
+                f"{int(row['chrom_num'])}\t{int(row['pos'])}\t{row['rsid']}\t"
+                f"{row['allele1']}\t{row['allele2']}\t.\tPASS\t.\tGT\t0/1\t{dummy_gt}"
+            )
 
-                # Convert to VCF genotype format
-                if row["allele1"] == row["allele2"]:
-                    gt = "0/0" if alt == "." else "1/1"
-                else:
-                    gt = "0/1"
-
-                line = f"{int(row['chrom_num'])}\t{int(row['pos'])}\t{row['rsid']}\t{ref}\t{alt}\t.\tPASS\t.\tGT\t{gt}\n"
-                f.write(line)
-
+        write_bgzf(vcf_path, "\n".join(lines) + "\n")
         vcf_files.append(vcf_path)
 
     return vcf_files
@@ -175,7 +230,7 @@ def submit_imputation_job(
 
     try:
         response = requests.post(
-            f"{MICHIGAN_API_BASE}/jobs/submit/minimac4",
+            f"{MICHIGAN_API_BASE}/jobs/submit/{MICHIGAN_APP_ID}",
             headers=headers,
             data=data,
             files=files,

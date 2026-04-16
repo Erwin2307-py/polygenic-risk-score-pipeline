@@ -33,6 +33,10 @@ from src.liftover import ensure_build
 from src.pgscatalog import load_scores_for_disease, DISEASE_CATALOG, CACHE_DIR
 from src.prs_calculator import calculate_prs, normalize_prs
 from src.local_imputation import run_local_imputation, check_local_imputation_available
+from src.imputation import (
+    prepare_vcf_for_imputation, submit_imputation_job,
+    wait_for_job, download_imputed_results, parse_imputed_vcf, merge_with_genotyped,
+)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024  # 500 MB
@@ -67,14 +71,12 @@ def compute_from_path(filepath: Path, ancestry: str, imputation_mode: str, build
     variant_count = len(genotypes_df)
     print(f"[API] Parsed {variant_count:,} variants ({file_format}, {detected_build}) in {time.time()-t0:.1f}s")
 
-    # Liftover
-    genotypes_df = ensure_build(genotypes_df, target_build="GRCh37")
-    variant_count = len(genotypes_df)
-
-    # Imputation (only if requested and not already imputed)
+    # Imputation BEFORE liftover — must use original build's reference panels
+    # so coordinates match the bref3 files.
     imputation_stats = None
     if imputation_mode == "local_imputation":
         try:
+            print(f"[API] Running local imputation (build={detected_build})...")
             imp_result = run_local_imputation(
                 genotypes_df, build=detected_build,
                 gp_threshold=0.8, java_mem="4g",
@@ -82,8 +84,71 @@ def compute_from_path(filepath: Path, ancestry: str, imputation_mode: str, build
             genotypes_df = imp_result["genotypes_df"]
             imputation_stats = imp_result["stats"]
             variant_count = len(genotypes_df)
+            print(f"[API] Imputation done: +{imputation_stats.get('imputed_variants', 0):,} variants "
+                  f"({imputation_stats.get('chromosomes_succeeded', 0)}/{imputation_stats.get('chromosomes_attempted', 0)} chroms)")
+            if imputation_stats.get("warning"):
+                print(f"[API] WARNING: {imputation_stats['warning']}")
         except Exception as e:
+            print(f"[API] Imputation failed: {e}")
             imputation_stats = {"error": str(e)}
+
+    elif imputation_mode == "michigan_imputation":
+        try:
+            print(f"[API] Submitting to Michigan Imputation Server (build={detected_build})...")
+            # Liftover to GRCh37 first — Michigan expects hg19/GRCh37
+            geno_for_michigan = ensure_build(genotypes_df.copy(), target_build="GRCh37")
+
+            import tempfile
+            tmpdir = Path(tempfile.mkdtemp(prefix="michigan_"))
+            vcf_files = prepare_vcf_for_imputation(geno_for_michigan, tmpdir)
+            print(f"[API] Prepared {len(vcf_files)} VCFs, submitting...")
+
+            job_id = submit_imputation_job(
+                vcf_files, reference_panel="1000g-phase-3-v5",
+                build="GRCh37", population=ancestry.lower(),
+            )
+            print(f"[API] Michigan job submitted: {job_id}")
+            print(f"[API] Waiting for completion (this may take 30-120 min)...")
+
+            result = wait_for_job(job_id, poll_interval=30, max_wait=7200)
+            state = result.get("state")
+            print(f"[API] Michigan job state: {state}")
+
+            if state == 5:  # success
+                output_dir = tmpdir / "imputed"
+                downloaded = download_imputed_results(job_id, output_dir)
+                print(f"[API] Downloaded {len(downloaded)} imputed files")
+
+                for imp_file in downloaded:
+                    imp_df = parse_imputed_vcf(imp_file)
+                    if len(imp_df) > 0:
+                        genotypes_df = merge_with_genotyped(imp_df, genotypes_df)
+
+                variant_count = len(genotypes_df)
+                imputation_stats = {
+                    "method": "michigan",
+                    "job_id": job_id,
+                    "original_variants": variant_count,
+                    "total_variants": len(genotypes_df),
+                }
+            else:
+                # Extract error messages from steps
+                errors = []
+                for step in result.get("steps", []):
+                    for msg in step.get("logMessages", []):
+                        if msg.get("type") == 1:
+                            errors.append(msg.get("message", ""))
+                imputation_stats = {
+                    "error": f"Michigan job {state}: {'; '.join(errors)}" if errors else f"Michigan job ended with state {state}",
+                    "job_id": job_id,
+                }
+        except Exception as e:
+            print(f"[API] Michigan imputation failed: {e}")
+            imputation_stats = {"error": str(e)}
+
+    # Liftover to GRCh37 (after imputation so imputed coords get converted too)
+    genotypes_df = ensure_build(genotypes_df, target_build="GRCh37")
+    variant_count = len(genotypes_df)
 
     # Compute PRS for all diseases
     prs_results = {}
@@ -147,6 +212,42 @@ def compute_from_path(filepath: Path, ancestry: str, imputation_mode: str, build
             "processing_time_seconds": round(elapsed, 1),
         },
     }
+
+
+@app.route("/", methods=["GET"])
+def index():
+    """Root page with API info and links."""
+    local = check_local_imputation_available()
+    cached = list(CACHE_DIR.glob("PGS*_GRCh37.txt")) if CACHE_DIR.exists() else []
+    return f"""<!DOCTYPE html>
+<html><head><title>PRS Calculator API</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 20px; color: #1e293b; background: #f8fafc; }}
+  h1 {{ color: #0c4a6e; }} a {{ color: #0ea5e9; }}
+  .status {{ background: white; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin: 20px 0; }}
+  .ok {{ color: #16a34a; }} .warn {{ color: #d97706; }}
+  code {{ background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }}
+</style></head><body>
+<h1>PRS Calculator API</h1>
+<p>Local API server for the Polygenic Risk Score Calculator.</p>
+<div class="status">
+  <h3>Status</h3>
+  <p><span class="ok">&#10003;</span> <strong>{len(DISEASE_CATALOG)}</strong> diseases configured</p>
+  <p><span class="ok">&#10003;</span> <strong>{len(cached)}</strong> scoring files cached</p>
+  <p><span class="{'ok' if local['available'] else 'warn'}">{'&#10003;' if local['available'] else '&#9888;'}</span>
+     Local imputation: <strong>{'available' if local['available'] else 'not available'}</strong>
+     (GRCh37: {local['grch37_refs']} chroms, GRCh38: {local['grch38_refs']} chroms)</p>
+  <p><span class="{'ok' if os.environ.get('MICHIGAN_API_TOKEN') else 'warn'}">{'&#10003;' if os.environ.get('MICHIGAN_API_TOKEN') else '&#9888;'}</span>
+     Michigan token: <strong>{'set' if os.environ.get('MICHIGAN_API_TOKEN') else 'not set'}</strong></p>
+</div>
+<h3>Endpoints</h3>
+<ul>
+  <li><code>POST /compute_prs</code> &mdash; Run PRS pipeline (multipart file upload, local path, or base64 JSON)</li>
+  <li><code>GET /status</code> &mdash; JSON status (<a href="/status">/status</a>)</li>
+</ul>
+<h3>Frontend</h3>
+<p>Open <a href="http://localhost:3000">http://localhost:3000</a> for the full web interface.</p>
+</body></html>"""
 
 
 @app.route("/compute_prs", methods=["POST"])
